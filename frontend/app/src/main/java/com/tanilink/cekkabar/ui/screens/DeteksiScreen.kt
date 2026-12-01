@@ -287,7 +287,7 @@ fun DeteksiScreen(
                             )
                         }
                         Text(
-                            text = "${uiState.inputText.length} / 2.000",
+                            text = "${uiState.inputText.length} / 5.000",
                             style = MaterialTheme.typography.labelSmall,
                             color = OnSurfaceVariant
                         )

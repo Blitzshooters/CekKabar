@@ -68,8 +68,17 @@ class CekKabarViewModel(
     }
 
     fun onInputTextChanged(newText: String) {
-        if (newText.length <= 2000) {
-            _uiState.update { it.copy(inputText = newText, detectError = null) }
+        val clipped = newText.take(MAX_INPUT_CHARS)
+        val wasTruncated = newText.length > MAX_INPUT_CHARS
+        _uiState.update {
+            it.copy(
+                inputText = clipped,
+                detectError = if (wasTruncated) {
+                    "Teks dibatasi maksimal 5.000 karakter."
+                } else {
+                    null
+                }
+            )
         }
     }
 
@@ -78,13 +87,14 @@ class CekKabarViewModel(
     }
 
     fun detectNews(textOverride: String? = null, onSuccess: (DetectResponse) -> Unit = {}) {
-        val targetText = (textOverride ?: _uiState.value.inputText).trim()
-        if (targetText.length < 10) {
+        val rawText = (textOverride ?: _uiState.value.inputText).trim()
+        if (rawText.length < MIN_INPUT_CHARS) {
             _uiState.update {
-                it.copy(detectError = "Masukkan minimal 10 karakter agar analisis akurat.")
+                it.copy(detectError = "Masukkan minimal $MIN_INPUT_CHARS karakter agar analisis akurat.")
             }
             return
         }
+        val targetText = rawText.take(MAX_INPUT_CHARS)
 
         viewModelScope.launch {
             _uiState.update {
@@ -268,6 +278,9 @@ class CekKabarViewModel(
     }
 
     companion object {
+        const val MIN_INPUT_CHARS = 10
+        const val MAX_INPUT_CHARS = 5000
+
         fun provideFactory(repository: CekKabarRepository): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
