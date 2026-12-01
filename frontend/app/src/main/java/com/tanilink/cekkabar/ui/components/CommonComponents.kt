@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -71,6 +74,7 @@ import com.tanilink.cekkabar.ui.theme.OutlineBorder
 import com.tanilink.cekkabar.ui.theme.PrimaryContainer
 import com.tanilink.cekkabar.ui.theme.SurfaceContainerHigh
 import com.tanilink.cekkabar.ui.theme.SurfaceWhite
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -356,71 +360,73 @@ fun DualDirectionBarChart(
         }
 
         words.forEach { item ->
-            val ratio = (abs(item.score) / maxAbs).toFloat().coerceIn(0.15f, 1f)
+            val ratio = (abs(item.score) / maxAbs).toFloat().coerceIn(0.06f, 1f)
             val isHoax = item.score >= 0
             val barColor = if (isHoax) HoaxRed else FactGreen
-            val scoreText = if (isHoax) "+${item.score}" else "${item.score}"
+            val scoreText = String.format(Locale.US, "%+.2f", item.score)
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left side (Fakta)
+                // Left side: green bar for Fakta, or full word + score for Hoaks
                 Box(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
                     contentAlignment = Alignment.CenterEnd
                 ) {
                     if (!isHoax) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth(ratio)
-                                .clip(RoundedCornerShape(6.dp))
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
                                 .background(barColor)
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "$scoreText ${item.word}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                        }
+                        )
+                    } else {
+                        InfluentialWordLabel(
+                            word = item.word,
+                            scoreText = scoreText,
+                            scoreColor = HoaxRed,
+                            alignEnd = true
+                        )
                     }
                 }
 
-                // Center axis
+                // Center axis (0.00)
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 6.dp)
                         .width(2.dp)
-                        .height(26.dp)
+                        .fillMaxHeight()
+                        .defaultMinSize(minHeight = 26.dp)
                         .background(OutlineBorder)
                 )
 
-                // Right side (Hoaks)
+                // Right side: red bar for Hoaks, or full score + word for Fakta
                 Box(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 6.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (isHoax) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth(ratio)
-                                .clip(RoundedCornerShape(6.dp))
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
                                 .background(barColor)
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "${item.word} $scoreText",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                        }
+                        )
+                    } else {
+                        InfluentialWordLabel(
+                            word = item.word,
+                            scoreText = scoreText,
+                            scoreColor = FactGreen,
+                            alignEnd = false
+                        )
                     }
                 }
             }
@@ -433,6 +439,49 @@ fun DualDirectionBarChart(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+@Composable
+private fun InfluentialWordLabel(
+    word: String,
+    scoreText: String,
+    scoreColor: Color,
+    alignEnd: Boolean
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start
+    ) {
+        val scoreView: @Composable () -> Unit = {
+            Text(
+                text = scoreText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = scoreColor,
+                softWrap = false
+            )
+        }
+        val wordView: @Composable () -> Unit = {
+            Text(
+                text = word,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = OnSurfaceDark,
+                textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
+
+        if (alignEnd) {
+            wordView()
+            Spacer(modifier = Modifier.width(6.dp))
+            scoreView()
+        } else {
+            scoreView()
+            Spacer(modifier = Modifier.width(6.dp))
+            wordView()
+        }
     }
 }
 
