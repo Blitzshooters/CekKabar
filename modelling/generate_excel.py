@@ -10,13 +10,14 @@ Semua perhitungan menggunakan formula Excel nyata:
   - Conditional formatting berbasis rumus
 
 Sheet:
-  1. Data & Label         – 8 judul berita + label
-  2. Preprocessing        – tokenisasi manual + formula LOWER, SUBSTITUTE
-  3. Frekuensi Kata       – COUNTIF per kata per kelas (referensi ke sheet 1)
-  4. Likelihood (Laplace) – rumus P(w|kelas) = (COUNTIF+1)/(N+V) merujuk sheet 3
+  1. Data & Label          – 8 judul berita + label
+  2. Preprocessing         – tokenisasi manual + formula LOWER, SUBSTITUTE
+  3. Frekuensi Kata        – COUNTIF per kata per kelas (referensi ke sheet 1)
+  3b. Pembobotan TF-IDF    – DF, Smooth IDF, Sublinear TF, L2 Norm, Likelihood NB
+  4. Likelihood (Laplace)  – rumus P(w|kelas) = (COUNTIF+1)/(N+V) merujuk sheet 3
   5. Posterior (Berita Uji)– LN(likelihood) per token, SUM, softmax
-  6. Kontribusi Kata      – log-ratio = LN(P_hoaks) - LN(P_fakta), sort via formula
-  7. Evaluasi Model       – metrics dari metrics.json (satu-satunya nilai statis)
+  6. Kontribusi Kata       – log-ratio = LN(P_hoaks) - LN(P_fakta), sort via formula
+  7. Evaluasi Model        – metrics dari metrics.json (satu-satunya nilai statis)
 """
 
 import os, json, math, re
@@ -425,138 +426,240 @@ wb.defined_names["CountHoaks"]  = DefinedName("CountHoaks",
     attr_text=f"'3. Frekuensi Kata'!$C$15:$C${last_vocab_row}")
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SHEET 4 – LIKELIHOOD (LAPLACE SMOOTHING)
-# P(w|Fakta) = (CountFakta + 1) / (N_Fakta + V)
-# P(w|Hoaks) = (CountHoaks + 1) / (N_Hoaks + V)
-# Semua menggunakan referensi ke sheet 3
+# SHEET 3b – PEMBOBOTAN TF-IDF (Sesuai TfidfVectorizer + MultinomialNB di train_model.py)
+# ─────────────────────────────────────────────────────────────────────────────
+ws3b = wb.create_sheet("3b. Pembobotan TF-IDF")
+ws3b.sheet_view.showGridLines = False
+
+title_row(ws3b, "A1:K1", "⚖️  Pembobotan TF-IDF (Sublinear TF + Smooth IDF + L2 Norm)")
+sub_row  (ws3b, "A2:K2",
+          "Sesuai pipeline TfidfVectorizer(sublinear_tf=True, smooth_idf=True, norm='l2') + MultinomialNB(α=1.0) di train_model.py")
+
+# Parameter bar (row 4)
+ws3b.cell(4, 1, "N (Dokumen) =").font = bfnt(sz=10); ws3b.cell(4, 1).alignment = RA(); ws3b.cell(4, 1).border = BD
+c = ws3b.cell(4, 2, "=COUNTA('3. Frekuensi Kata'!$A$4:$A$11)")
+c.fill = fill(C_YELLOW); c.font = bfnt(C_GOLD, 11); c.alignment = CA(); c.border = BD
+
+ws3b.cell(4, 3, "V (Vocab) =").font = bfnt(sz=10); ws3b.cell(4, 3).alignment = RA(); ws3b.cell(4, 3).border = BD
+c = ws3b.cell(4, 4, f"=COUNTA('3. Frekuensi Kata'!$A$15:$A${last_vocab_row})")
+c.fill = fill(C_YELLOW); c.font = bfnt(C_GOLD, 11); c.alignment = CA(); c.border = BD
+
+ws3b.cell(4, 5, "α (Laplace) =").font = bfnt(sz=10); ws3b.cell(4, 5).alignment = RA(); ws3b.cell(4, 5).border = BD
+c = ws3b.cell(4, 6, 1.0)
+c.fill = fill(C_YELLOW); c.font = bfnt(C_GOLD, 11); c.alignment = CA(); c.border = BD
+ws3b.row_dimensions[4].height = 24
+
+# --- Tabel 1: IDF & TF-IDF Mentah per Dokumen (D1..D8) ---
+ws3b.merge_cells("A6:K6")
+ws3b["A6"].value = "▼  Tabel 1: Document Frequency (DF), Smooth IDF, dan Sublinear TF-IDF Mentah per Dokumen"
+ws3b["A6"].fill = fill(C_HEADER); ws3b["A6"].font = bfnt("FFFFFF", 10); ws3b["A6"].alignment = CA()
+
+hdrs3b_t1 = [
+    "Kata (Vocab)", "DF", "IDF\nLN((1+N)/(1+DF))+1",
+    "D1 (Fakta)", "D2 (Fakta)", "D3 (Fakta)", "D4 (Fakta)",
+    "D5 (Hoaks)", "D6 (Hoaks)", "D7 (Hoaks)", "D8 (Hoaks)"
+]
+for ci, h in enumerate(hdrs3b_t1, 1):
+    bg_h = C_FAKTA_M if 4 <= ci <= 7 else C_HOAKS_M if 8 <= ci <= 11 else C_HEADER
+    hdr(ws3b, 7, ci, h, bg=bg_h, sz=9, wrap=True)
+ws3b.row_dimensions[7].height = 32
+
+col_w(ws3b, 1, 20); col_w(ws3b, 2, 8); col_w(ws3b, 3, 18)
+for ci in range(4, 15):
+    col_w(ws3b, ci, 13)
+
+t1_start = 8
+t1_end = t1_start + V - 1
+norm_row = t1_end + 1
+
+for i, word in enumerate(vocab):
+    r = t1_start + i
+    s3r = i + 15
+    is_h = word in hoaks_toks and word not in fakta_toks
+    is_f = word in fakta_toks and word not in hoaks_toks
+    bg = C_HOAKS_L if is_h else C_FAKTA_L if is_f else C_YELLOW
+
+    c = ws3b.cell(r, 1, f"='3. Frekuensi Kata'!A{s3r}")
+    c.fill = fill(bg); c.font = bfnt(sz=10); c.alignment = LA(); c.border = BD
+
+    c = ws3b.cell(r, 2, f'=COUNTIF(\'3. Frekuensi Kata\'!$A$4:$A$11,"*"&A{r}&"*")')
+    c.fill = fill(bg); c.font = rfnt(sz=10); c.alignment = CA(); c.border = BD
+
+    c = ws3b.cell(r, 3, f"=LN((1+$B$4)/(1+B{r}))+1")
+    c.fill = fill(bg); c.font = bfnt(C_HEADER, 10); c.alignment = CA(); c.border = BD; c.number_format = "0.0000"
+
+    for doc_idx in range(8):
+        col_i = 4 + doc_idx
+        doc_ref = f"'3. Frekuensi Kata'!$A${4 + doc_idx}"
+        tf_expr = (
+            f'(LEN(" "&{doc_ref}&" ")-LEN(SUBSTITUTE(" "&{doc_ref}&" "," "&A{r}&" ","")))'
+            f'/LEN(" "&A{r}&" ")'
+        )
+        c = ws3b.cell(r, col_i, f"=IF({tf_expr}>0,(1+LN({tf_expr}))*$C{r},0)")
+        c.fill = fill(C_FAKTA_L if doc_idx < 4 else C_HOAKS_L)
+        c.font = rfnt(sz=9); c.alignment = CA(); c.border = BD; c.number_format = "0.0000"
+
+# Baris Norma L2
+ws3b.merge_cells(f"A{norm_row}:C{norm_row}")
+c = ws3b.cell(norm_row, 1, "Norma L2  ||d||₂ = SQRT(SUMSQ)")
+c.fill = fill(C_GRAY_L); c.font = bfnt(sz=10); c.alignment = RA(); c.border = BDT
+for doc_idx in range(8):
+    col_i = 4 + doc_idx
+    col_ltr = get_column_letter(col_i)
+    c = ws3b.cell(norm_row, col_i, f"=SQRT(SUMSQ({col_ltr}{t1_start}:{col_ltr}{t1_end}))")
+    c.fill = fill(C_FAKTA_L if doc_idx < 4 else C_HOAKS_L)
+    c.font = bfnt(C_FAKTA_D if doc_idx < 4 else C_HOAKS_D, 10)
+    c.alignment = CA(); c.border = BDT; c.number_format = "0.0000"
+
+# --- Tabel 2: TF-IDF Ternormalisasi L2 & Likelihood MultinomialNB(α=1) ---
+t2_banner = norm_row + 2
+t2_hdr = t2_banner + 1
+t2_start = t2_hdr + 1
+t2_end = t2_start + V - 1
+t2_tot = t2_end + 1
+
+ws3b.merge_cells(f"A{t2_banner}:N{t2_banner}")
+ws3b.cell(t2_banner, 1, "▼  Tabel 2: Matriks TF-IDF Ternormalisasi L2 & Likelihood MultinomialNB (α = 1.0)").fill = fill(C_HEADER)
+ws3b.cell(t2_banner, 1).font = bfnt("FFFFFF", 10); ws3b.cell(t2_banner, 1).alignment = CA()
+
+hdrs3b_t2 = [
+    "Kata (Vocab)",
+    "D1 Norm", "D2 Norm", "D3 Norm", "D4 Norm",
+    "D5 Norm", "D6 Norm", "D7 Norm", "D8 Norm",
+    "Σ TF-IDF Fakta", "Σ TF-IDF Hoaks",
+    "P(w|Fakta) TF-IDF", "P(w|Hoaks) TF-IDF", "Arah"
+]
+for ci, h in enumerate(hdrs3b_t2, 1):
+    bg_h = C_FAKTA_M if (2 <= ci <= 5 or ci in (10, 12)) else C_HOAKS_M if (6 <= ci <= 9 or ci in (11, 13)) else C_HEADER
+    hdr(ws3b, t2_hdr, ci, h, bg=bg_h, sz=9, wrap=True)
+ws3b.row_dimensions[t2_hdr].height = 32
+
+for i, word in enumerate(vocab):
+    r = t2_start + i
+    t1_r = t1_start + i
+    is_h = word in hoaks_toks and word not in fakta_toks
+    is_f = word in fakta_toks and word not in hoaks_toks
+    bg = C_HOAKS_L if is_h else C_FAKTA_L if is_f else C_YELLOW
+
+    c = ws3b.cell(r, 1, f"=A{t1_r}")
+    c.fill = fill(bg); c.font = bfnt(sz=10); c.alignment = LA(); c.border = BD
+
+    for doc_idx in range(8):
+        t1_ltr = get_column_letter(4 + doc_idx)
+        c = ws3b.cell(r, 2 + doc_idx, f"=IF({t1_ltr}${norm_row}>0,{t1_ltr}{t1_r}/{t1_ltr}${norm_row},0)")
+        c.fill = fill(C_FAKTA_L if doc_idx < 4 else C_HOAKS_L)
+        c.font = rfnt(sz=9); c.alignment = CA(); c.border = BD; c.number_format = "0.0000"
+
+    c = ws3b.cell(r, 10, f"=SUM(B{r}:E{r})")
+    c.fill = fill(C_FAKTA_L); c.font = bfnt(C_FAKTA_D, 10); c.alignment = CA(); c.border = BD; c.number_format = "0.0000"
+
+    c = ws3b.cell(r, 11, f"=SUM(F{r}:I{r})")
+    c.fill = fill(C_HOAKS_L); c.font = bfnt(C_HOAKS_D, 10); c.alignment = CA(); c.border = BD; c.number_format = "0.0000"
+
+    c = ws3b.cell(r, 12, f"=(J{r}+$F$4)/(SUM($J${t2_start}:$J${t2_end})+$D$4*$F$4)")
+    c.fill = fill(C_FAKTA_L); c.font = rfnt(sz=9, c=C_FAKTA_D); c.alignment = CA(); c.border = BD; c.number_format = "0.000000"
+
+    c = ws3b.cell(r, 13, f"=(K{r}+$F$4)/(SUM($K${t2_start}:$K${t2_end})+$D$4*$F$4)")
+    c.fill = fill(C_HOAKS_L); c.font = rfnt(sz=9, c=C_HOAKS_D); c.alignment = CA(); c.border = BD; c.number_format = "0.000000"
+
+    c = ws3b.cell(r, 14, f'=IF(M{r}>L{r},"→ HOAKS","→ FAKTA")')
+    c.fill = fill(bg); c.font = bfnt(C_HOAKS_D if is_h else C_FAKTA_D if is_f else "111111", 9)
+    c.alignment = CA(); c.border = BD
+
+ws3b.merge_cells(f"A{t2_tot}:I{t2_tot}")
+c = ws3b.cell(t2_tot, 1, "TOTAL")
+c.fill = fill(C_GRAY_L); c.font = bfnt(sz=10); c.alignment = RA(); c.border = BDT
+for col_i, bg_t, fg_t, fmt_t in [
+    (10, C_FAKTA_L, C_FAKTA_D, "0.0000"),
+    (11, C_HOAKS_L, C_HOAKS_D, "0.0000"),
+    (12, C_FAKTA_L, C_FAKTA_D, "0.0000"),
+    (13, C_HOAKS_L, C_HOAKS_D, "0.0000"),
+]:
+    col_ltr = get_column_letter(col_i)
+    c = ws3b.cell(t2_tot, col_i, f"=SUM({col_ltr}{t2_start}:{col_ltr}{t2_end})")
+    c.fill = fill(bg_t); c.font = bfnt(fg_t, 10); c.alignment = CA(); c.border = BDT; c.number_format = fmt_t
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SHEET 4 – LIKELIHOOD (LAPLACE SMOOTHING BERBASIS TF-IDF)
+# P(w|Fakta) = (Σ TF-IDF_Fakta + 1) / (N_TFIDF_Fakta + V)
+# P(w|Hoaks) = (Σ TF-IDF_Hoaks + 1) / (N_TFIDF_Hoaks + V)
+# Semua menggunakan referensi ke sheet 3b (Pembobotan TF-IDF)
 # ─────────────────────────────────────────────────────────────────────────────
 ws4 = wb.create_sheet("4. Likelihood (Laplace)")
 ws4.sheet_view.showGridLines = False
 
-title_row(ws4, "A1:H1", "📐  Likelihood P(kata|kelas) dengan Laplace Smoothing")
+title_row(ws4, "A1:H1", "📐  Likelihood P(kata|kelas) dengan Laplace Smoothing (Berbasis TF-IDF)")
 
 ws4.merge_cells("A2:H2")
-ws4["A2"].value = ("Rumus:  P(w|kelas) = (count(w,kelas) + 1) / (N_kelas + V)  "
-                   f"|  V={V} kata  |  N_Fakta={N_F}  |  N_Hoaks={N_H}")
+ws4["A2"].value = ("Rumus:  P(w|kelas) = (Σ TF-IDF(w,kelas) + 1) / (Σ TF-IDF_kelas + V)  "
+                   f"|  Merujuk hasil L2-Normalized TF-IDF dari Sheet 3b  |  V={V} kata")
 ws4["A2"].fill=fill(C_GRAY_L); ws4["A2"].font=Font(italic=True,size=10,color="555555")
 ws4["A2"].alignment=CA()
 
-# Parameter cells (editable constants)
 ws4.merge_cells("A3:H3")
-ws4["A3"].value = ("▼ Parameter (sel kuning = nilai yang bisa diubah, formula di bawah merujuk sel ini)")
-ws4["A3"].fill=fill(C_HEADER); ws4["A3"].font=bfnt("FFFFFF",10); ws4["A3"].alignment=CA()
-
-params = [
-    ("N_Fakta (total token kelas Fakta)", N_F,  "J3", C_FAKTA_L),
-    ("N_Hoaks (total token kelas Hoaks)", N_H,  "L3", C_HOAKS_L),
-    ("V (ukuran vocab/kosakata)",         V,    "N3", C_YELLOW),
-]
-# Put param labels+values in a row
-ws4.cell(4,1,"Parameter").fill=fill(C_GRAY_L); ws4.cell(4,1).font=bfnt(sz=10); ws4.cell(4,1).border=BD
-ws4.cell(4,2,"Nilai").fill=fill(C_GRAY_L); ws4.cell(4,2).font=bfnt(sz=10); ws4.cell(4,2).border=BD
-ws4.cell(4,3,"Rumus Penyebut Fakta").fill=fill(C_GRAY_L); ws4.cell(4,3).font=bfnt(sz=10); ws4.cell(4,3).border=BD
-ws4.cell(4,4,"Nilai Penyebut Fakta").fill=fill(C_GRAY_L); ws4.cell(4,4).font=bfnt(sz=10); ws4.cell(4,4).border=BD
-ws4.cell(4,5,"Rumus Penyebut Hoaks").fill=fill(C_GRAY_L); ws4.cell(4,5).font=bfnt(sz=10); ws4.cell(4,5).border=BD
-ws4.cell(4,6,"Nilai Penyebut Hoaks").fill=fill(C_GRAY_L); ws4.cell(4,6).font=bfnt(sz=10); ws4.cell(4,6).border=BD
-ws4.row_dimensions[4].height=22
-
-# Param values in row 5 (editable)
-ws4.cell(5,1,"N_Fakta").font=rfnt(sz=10); ws4.cell(5,1).border=BD; ws4.cell(5,1).alignment=LA()
-c=ws4.cell(5,2,N_F); c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D); c.alignment=CA(); c.border=BD  # <-- editable
-ws4.cell(5,3,"=B5+D5").font=rfnt(sz=9); ws4.cell(5,3).border=BD; ws4.cell(5,3).alignment=CA()
-c=ws4.cell(5,4,V);   c.fill=fill(C_YELLOW); c.font=bfnt(C_GOLD); c.alignment=CA(); c.border=BD  # V editable
-c=ws4.cell(5,5,"=C5");c.font=rfnt(sz=9); c.border=BD; c.alignment=CA()
-ws4.cell(5,6,"N_Hoaks").font=rfnt(sz=10); ws4.cell(5,6).border=BD; ws4.cell(5,6).alignment=LA()
-c=ws4.cell(5,7,N_H); c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D); c.alignment=CA(); c.border=BD  # editable
-c=ws4.cell(5,8,V);   c.fill=fill(C_YELLOW); c.font=bfnt(C_GOLD); c.alignment=CA(); c.border=BD  # V editable
-
-# Fix param cells properly
-ws4.cell(5,3).value = "=B5+D5"   # N_F + V
-ws4.cell(5,5).value = "=G5+H5"   # N_H + V
-
-# -- Cleaner param layout --
-# B5 = N_Fakta (editable, yellow bg)
-# D5 = V
-# B5+D5 = penyebut fakta (shown in C5)
-# G5 = N_Hoaks, H5 = V
-# G5+H5 = penyebut hoaks (shown in F5... actually let me redo)
-
-# Reset param row cleanly:
-for col in range(1,9):
-    ws4.cell(5,col).value = None
-
-# B5 = N_Fakta  |  C5 = V  |  D5 = penyebut fakta =B5+C5
-# F5 = N_Hoaks  |  G5 = V  |  H5 = penyebut hoaks =F5+G5
-c=ws4.cell(5,1,"N_Fakta ="); c.font=bfnt(sz=10); c.alignment=RA(); c.border=BD
-c=ws4.cell(5,2,N_F); c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,12); c.alignment=CA(); c.border=BD
-c=ws4.cell(5,3,"V ="); c.font=bfnt(sz=10); c.alignment=RA(); c.border=BD
-c=ws4.cell(5,4,V); c.fill=fill(C_YELLOW); c.font=bfnt(C_GOLD,12); c.alignment=CA(); c.border=BD
-c=ws4.cell(5,5,"Penyebut Fakta = N_F+V ="); c.font=bfnt(sz=9); c.alignment=RA(); c.border=BD
-c=ws4.cell(5,6,"=B5+D5"); c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,13); c.alignment=CA(); c.border=BD
-c=ws4.cell(5,7,"N_Hoaks ="); c.font=bfnt(sz=10); c.alignment=RA(); c.border=BD
-c=ws4.cell(5,8,N_H); c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,12); c.alignment=CA(); c.border=BD
-
-ws4.merge_cells("A3:H3")
-ws4.cell(3,1).value = "▼  Parameter Laplace (sel isian = nilai yang dapat diubah, formula merujuk ke sini)"
+ws4.cell(3,1).value = "▼  Parameter Laplace (otomatis merujuk total bobot TF-IDF di Sheet 3b)"
 ws4.cell(3,1).fill=fill(C_HEADER); ws4.cell(3,1).font=bfnt("FFFFFF",10); ws4.cell(3,1).alignment=CA()
 
-# Penyebut Hoaks row
+S3B = "'3b. Pembobotan TF-IDF'"
+c=ws4.cell(5,1,"N_Fakta (Σ TF-IDF) ="); c.font=bfnt(sz=10); c.alignment=RA(); c.border=BD
+c=ws4.cell(5,2,f"={S3B}!J{t2_tot}"); c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,12); c.alignment=CA(); c.border=BD; c.number_format="0.0000"
+c=ws4.cell(5,3,"V ="); c.font=bfnt(sz=10); c.alignment=RA(); c.border=BD
+c=ws4.cell(5,4,f"={S3B}!D4"); c.fill=fill(C_YELLOW); c.font=bfnt(C_GOLD,12); c.alignment=CA(); c.border=BD
+c=ws4.cell(5,5,"Penyebut Fakta = N_F+V ="); c.font=bfnt(sz=9); c.alignment=RA(); c.border=BD
+c=ws4.cell(5,6,"=B5+D5"); c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,13); c.alignment=CA(); c.border=BD; c.number_format="0.0000"
+c=ws4.cell(5,7,"N_Hoaks (Σ TF-IDF) ="); c.font=bfnt(sz=10); c.alignment=RA(); c.border=BD
+c=ws4.cell(5,8,f"={S3B}!K{t2_tot}"); c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,12); c.alignment=CA(); c.border=BD; c.number_format="0.0000"
+
 ws4.cell(6,1,"Penyebut Hoaks = N_H+V =").font=bfnt(sz=9); ws4.cell(6,1).alignment=RA()
-c=ws4.cell(6,2,"=H5+D5"); c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,13); c.alignment=CA(); c.border=BD
+c=ws4.cell(6,2,"=H5+D5"); c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,13); c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 ws4.cell(6,3,"← Lihat H5 (N_Hoaks) + D5 (V)").font=Font(italic=True,size=9,color="555555")
 ws4.row_dimensions[5].height=26; ws4.row_dimensions[6].height=24
 
 # -- Vocabulary table --
 ws4.merge_cells("A7:H7")
-ws4["A7"].value = "▼  Tabel Likelihood (semua formula merujuk ke Sheet 3 dan parameter di atas)"
+ws4["A7"].value = "▼  Tabel Likelihood (semua formula merujuk ke Sheet 3b TF-IDF dan parameter di atas)"
 ws4["A7"].fill=fill(C_HEADER); ws4["A7"].font=bfnt("FFFFFF",10); ws4["A7"].alignment=CA()
 
-hdrs4 = ["Kata","count(Fakta)","count(Hoaks)",
+hdrs4 = ["Kata","Σ TF-IDF Fakta","Σ TF-IDF Hoaks",
           "P(w|Fakta)","P(w|Hoaks)","log P(w|Fakta)","log P(w|Hoaks)","Lebih Besar"]
 for c_i, h in enumerate(hdrs4, 1):
     hdr(ws4, 8, c_i, h, sz=9, wrap=True)
 
-col_w(ws4,1,20); col_w(ws4,2,14); col_w(ws4,3,14)
+col_w(ws4,1,20); col_w(ws4,2,16); col_w(ws4,3,16)
 col_w(ws4,4,16); col_w(ws4,5,16)
 col_w(ws4,6,18); col_w(ws4,7,18); col_w(ws4,8,15)
 ws4.row_dimensions[8].height=28
-
-# References to sheet 3 vocab rows (15 to 15+V-1)
-# CountFakta for word i is in '3. Frekuensi Kata'!B{15+i}
-# P(w|Fakta) = (B_s3 + 1) / ($B$5 + $D$5)  = (count+1)/penyebut_fakta
-# penyebut fakta is in ws4 cell B6 (=H5+D5... actually $B$5+$D$5)
-# Let's use: penyebut_fakta = $B$5+$D$5  penyebut_hoaks = $H$5+$D$5
 
 PF = "$B$5+$D$5"   # penyebut fakta formula string
 PH = "$H$5+$D$5"   # penyebut hoaks
 
 for i, word in enumerate(vocab):
     r    = i + 9
-    s3r  = i + 15   # row in sheet 3 vocab table
+    s3br = t2_start + i   # row in sheet 3b Tabel 2
     is_h = word in hoaks_toks and word not in fakta_toks
     is_f = word in fakta_toks and word not in hoaks_toks
     bg   = C_HOAKS_L if is_h else C_FAKTA_L if is_f else C_YELLOW
 
-    # Kata – ref sheet 3
-    c = ws4.cell(r,1); c.value=f"='3. Frekuensi Kata'!A{s3r}"
+    # Kata – ref sheet 3b
+    c = ws4.cell(r,1); c.value=f"={S3B}!A{s3br}"
     c.fill=fill(bg); c.font=Font(bold=True,size=10); c.alignment=LA(); c.border=BD
 
-    # count(Fakta) ref sheet 3
-    c = ws4.cell(r,2); c.value=f"='3. Frekuensi Kata'!B{s3r}"
+    # Σ TF-IDF Fakta ref sheet 3b
+    c = ws4.cell(r,2); c.value=f"={S3B}!J{s3br}"
     c.fill=fill(bg); c.font=Font(size=10,color=C_FAKTA_D)
-    c.alignment=CA(); c.border=BD
+    c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
-    # count(Hoaks) ref sheet 3
-    c = ws4.cell(r,3); c.value=f"='3. Frekuensi Kata'!C{s3r}"
+    # Σ TF-IDF Hoaks ref sheet 3b
+    c = ws4.cell(r,3); c.value=f"={S3B}!K{s3br}"
     c.fill=fill(bg); c.font=Font(size=10,color=C_HOAKS_D)
-    c.alignment=CA(); c.border=BD
+    c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
-    # P(w|Fakta) = (B{r}+1) / (N_F+V) = (B{r}+1) / ($B$5+$D$5)
+    # P(w|Fakta) = (B{r}+1) / ($B$5+$D$5)
     c = ws4.cell(r,4); c.value=f"=(B{r}+1)/({PF})"
     c.fill=fill(bg); c.font=Font(size=10,color=C_FAKTA_D)
     c.alignment=CA(); c.border=BD; c.number_format="0.000000"
 
-    # P(w|Hoaks) = (C{r}+1) / (N_H+V) = (C{r}+1) / ($H$5+$D$5)
+    # P(w|Hoaks) = (C{r}+1) / ($H$5+$D$5)
     c = ws4.cell(r,5); c.value=f"=(C{r}+1)/({PH})"
     c.fill=fill(bg); c.font=Font(size=10,color=C_HOAKS_D)
     c.alignment=CA(); c.border=BD; c.number_format="0.000000"
@@ -601,7 +704,7 @@ SW_START = HELPER_ROW_START + 1
 SW_END   = HELPER_ROW_START + len(sorted_stops)
 SW_RANGE = f"$A${SW_START}:$A${SW_END}"
 
-ws5.merge_cells(f"A{HELPER_ROW_START-1}:G{HELPER_ROW_START-1}")
+ws5.merge_cells(f"A{HELPER_ROW_START-1}:I{HELPER_ROW_START-1}")
 ws5.cell(HELPER_ROW_START-1,1).value = (
     "🗂  Daftar Stopwords (dirujuk oleh COUNTIF di tabel atas agar kata hubung otomatis dilewati)")
 ws5.cell(HELPER_ROW_START-1,1).fill = fill(C_HEADER)
@@ -620,7 +723,7 @@ for idx_sw, sw in enumerate(sorted_stops):
     c_sw.alignment = CA(); c_sw.border = BD
 
 # ── Bagian utama sheet ───────────────────────────────────────────────────────
-title_row(ws5, "A1:G1", "🧮  Perhitungan Posterior Naive Bayes (Input Berita Bebas)")
+title_row(ws5, "A1:I1", "🧮  Perhitungan Posterior Naive Bayes + TF-IDF (Input Berita Bebas)")
 
 # Baris 2: Input bebas judul/isi berita
 ws5.merge_cells("A2:B2")
@@ -628,7 +731,7 @@ ws5["A2"].value = "✏️  Ketik Berita Uji (Bebas):"
 ws5["A2"].fill=fill(C_GRAY_L); ws5["A2"].font=bfnt(sz=10)
 ws5["A2"].alignment=LA(); ws5["A2"].border=BD
 
-ws5.merge_cells("C2:G2")
+ws5.merge_cells("C2:I2")
 c_inp = ws5["C2"]
 c_inp.value     = RAW[4][1]   # Default: contoh berita hoaks ke-5, bebas diganti user
 c_inp.fill      = fill(C_YELLOW)
@@ -648,7 +751,7 @@ for d in "0123456789":
 for sym in [".", ",", "!", "?", "(", ")", "/", "-", ":", ";"]:
     sub_inp = f"SUBSTITUTE({sub_inp},{chr(34)}{sym}{chr(34)},{chr(34)} {chr(34)})"
 
-ws5.merge_cells("C3:G3")
+ws5.merge_cells("C3:I3")
 c_pp = ws5["C3"]
 c_pp.value     = f"=TRIM({sub_inp})"
 c_pp.fill      = fill("FDFEFE"); c_pp.font = Font(italic=True, size=9, color="333333")
@@ -656,25 +759,30 @@ c_pp.alignment = LA(wrap=True); c_pp.border = BD
 ws5.row_dimensions[3].height = 28
 
 # Baris 4: Info rumus
-ws5.merge_cells("A4:G4")
-ws5["A4"].value = ("Rumus: log P(Hoaks|d) = LN(0.5) + Σ LN(P(wᵢ|Hoaks))  "
-                   "|  Ketik kalimat apa saja di sel kuning C2 (maks 16 kata) → hasil hitung otomatis!")
+ws5.merge_cells("A4:I4")
+ws5["A4"].value = ("Rumus: log P(Hoaks|d) = LN(0.5) + Σ [xᵢ · LN(P(wᵢ|Hoaks))]  "
+                   "|  xᵢ = bobot TF-IDF L2-norm berita uji (dari Sheet 3b & Sheet 4)")
 ws5["A4"].fill=fill(C_GRAY_L); ws5["A4"].font=Font(italic=True,size=9,color="555555")
 ws5["A4"].alignment=CA()
 ws5.row_dimensions[4].height=22
 
 # ── Header tabel token ────────────────────────────────────────────────────────
-hdrs5 = ["Token (kata)","P(w|Fakta)","P(w|Hoaks)",
-          "log P(w|Fakta)","log P(w|Hoaks)","Berkontribusi ke","Selisih log"]
+hdrs5 = [
+    "Token (kata)", "IDF\n(Sheet 3b)", "Bobot TF-IDF\nUji (xᵢ Norm)",
+    "P(w|Fakta)\n(Sheet 4)", "P(w|Hoaks)\n(Sheet 4)",
+    "xᵢ · log P(w|Fakta)", "xᵢ · log P(w|Hoaks)",
+    "Berkontribusi ke", "Selisih Bobot"
+]
 for c_i, h in enumerate(hdrs5, 1):
     hdr(ws5, DATA_ROW_START-1, c_i, h, sz=9, wrap=True)
-ws5.row_dimensions[DATA_ROW_START-1].height = 30
+ws5.row_dimensions[DATA_ROW_START-1].height = 32
 
-col_w(ws5,1,20); col_w(ws5,2,15); col_w(ws5,3,15)
-col_w(ws5,4,17); col_w(ws5,5,17); col_w(ws5,6,22); col_w(ws5,7,14)
-col_w(ws5,8,3)   # spacer
+col_w(ws5,1,18); col_w(ws5,2,13); col_w(ws5,3,15)
+col_w(ws5,4,14); col_w(ws5,5,14); col_w(ws5,6,18)
+col_w(ws5,7,18); col_w(ws5,8,20); col_w(ws5,9,14)
 
-# ── Referensi VLOOKUP ke Sheet 4 ─────────────────────────────────────────────
+# ── Referensi VLOOKUP ke Sheet 3b & Sheet 4 ──────────────────────────────────
+S3B_IDF_RANGE = f"{S3B}!$A${t1_start}:$C${t1_end}"
 S4_RANGE = f"'4. Likelihood (Laplace)'!$A$9:$G${9+V-1}"
 FALLBACK_PF = "1/('4. Likelihood (Laplace)'!$B$5+'4. Likelihood (Laplace)'!$D$5)"
 FALLBACK_PH = "1/('4. Likelihood (Laplace)'!$H$5+'4. Likelihood (Laplace)'!$D$5)"
@@ -683,68 +791,85 @@ FALLBACK_PH = "1/('4. Likelihood (Laplace)'!$H$5+'4. Likelihood (Laplace)'!$D$5)
 for pos in range(1, N_ROWS + 1):
     r = DATA_ROW_START + pos - 1
 
-    # Kolom A: Pecah kata ke-pos dari hasil preprocessing $C$3 (kompatibel semua versi Excel)
+    # Kolom A: Pecah kata ke-pos dari hasil preprocessing $C$3
     split_formula = (f'=TRIM(MID(SUBSTITUTE($C$3," ",REPT(" ",100)),{(pos-1)*100+1},100))')
     c = ws5.cell(r, 1); c.value = split_formula
     c.fill=fill(C_GRAY_L); c.font=Font(bold=True, size=10)
     c.alignment=CA(); c.border=BD
 
-    # Kondisi skip: kosong, panjang <= 2, atau masuk daftar stopword
     skip_cond = f'OR(A{r}="",LEN(A{r})<=2,COUNTIF({SW_RANGE},A{r})>0)'
 
-    # Kolom B & C: P(w|Fakta) dan P(w|Hoaks)
+    # Kolom B: IDF dari Sheet 3b (OOV -> 0 sesuai TfidfVectorizer)
+    c = ws5.cell(r, 2)
+    c.value = f'=IF({skip_cond},"",IFERROR(VLOOKUP(A{r},{S3B_IDF_RANGE},3,0),0))'
+    c.fill=fill(C_GRAY_L); c.font=rfnt(sz=10, c=C_HEADER)
+    c.alignment=CA(); c.border=BD; c.number_format="0.0000"
+
+    # Kolom C: Bobot TF-IDF Uji L2-Normalized (xᵢ)
+    c = ws5.cell(r, 3)
+    c.value = (
+        f'=IF(OR({skip_cond},B{r}=0),"",'
+        f'IF(SUMSQ($B${DATA_ROW_START}:$B${last_data_row})>0,'
+        f'B{r}/SQRT(SUMSQ($B${DATA_ROW_START}:$B${last_data_row})),0))'
+    )
+    c.fill=fill(C_YELLOW); c.font=bfnt(C_GOLD, 10)
+    c.alignment=CA(); c.border=BD; c.number_format="0.0000"
+
+    # Kolom D & E: P(w|Fakta) dan P(w|Hoaks) dari Sheet 4
     for target_col, vlookup_col, fg, fallback in [
-        (2, 4, C_FAKTA_D, FALLBACK_PF),
-        (3, 5, C_HOAKS_D, FALLBACK_PH),
+        (4, 4, C_FAKTA_D, FALLBACK_PF),
+        (5, 5, C_HOAKS_D, FALLBACK_PH),
     ]:
         c = ws5.cell(r, target_col)
         c.value = (f'=IF({skip_cond},"",IFERROR(VLOOKUP(A{r},{S4_RANGE},{vlookup_col},0),{fallback}))')
         c.fill=fill(C_GRAY_L); c.font=Font(size=10, color=fg)
         c.alignment=CA(); c.border=BD; c.number_format="0.000000"
 
-    # D: log P(w|Fakta)
-    c = ws5.cell(r, 4); c.value = f'=IF({skip_cond},"",LN(B{r}))'
+    # F: xᵢ * log P(w|Fakta)
+    c = ws5.cell(r, 6); c.value = f'=IF(ISNUMBER(C{r}),C{r}*LN(D{r}),"")'
     c.fill=fill(C_FAKTA_L); c.font=Font(size=10, color=C_FAKTA_D)
     c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
-    # E: log P(w|Hoaks)
-    c = ws5.cell(r, 5); c.value = f'=IF({skip_cond},"",LN(C{r}))'
+    # G: xᵢ * log P(w|Hoaks)
+    c = ws5.cell(r, 7); c.value = f'=IF(ISNUMBER(C{r}),C{r}*LN(E{r}),"")'
     c.fill=fill(C_HOAKS_L); c.font=Font(size=10, color=C_HOAKS_D)
     c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
-    # F: Berkontribusi ke
-    c = ws5.cell(r, 6)
-    c.value = f'=IF(A{r}="","",IF(OR(LEN(A{r})<=2,COUNTIF({SW_RANGE},A{r})>0),"(stopword/pendek)",IF(E{r}>D{r},"→ HOAKS","→ FAKTA")))'
+    # H: Berkontribusi ke
+    c = ws5.cell(r, 8)
+    c.value = (
+        f'=IF(A{r}="","",IF(OR(LEN(A{r})<=2,COUNTIF({SW_RANGE},A{r})>0),"(stopword/pendek)",'
+        f'IF(B{r}=0,"(OOV - diabaikan)",IF(G{r}>F{r},"→ HOAKS","→ FAKTA"))))'
+    )
     c.fill=fill(C_GRAY_L); c.font=Font(bold=True, size=10)
     c.alignment=CA(); c.border=BD
 
-    # G: Selisih log
-    c = ws5.cell(r, 7); c.value = f'=IF({skip_cond},"",E{r}-D{r})'
+    # I: Selisih bobot
+    c = ws5.cell(r, 9); c.value = f'=IF(ISNUMBER(F{r}),G{r}-F{r},"")'
     c.fill=fill(C_GRAY_L); c.font=Font(size=10)
     c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
     ws5.row_dimensions[r].height = 22
 
-# Conditional formatting: warnai baris berdasarkan selisih log (kolom G)
-# Menggunakan ISNUMBER($G6) agar sel kosong/teks tidak ikut terwarnai
+# Conditional formatting: warnai baris berdasarkan selisih bobot (kolom I)
 ws5.conditional_formatting.add(
-    f"A{DATA_ROW_START}:G{last_data_row}",
+    f"A{DATA_ROW_START}:I{last_data_row}",
     FormulaRule(
-        formula=[f'AND(ISNUMBER($G{DATA_ROW_START}),$G{DATA_ROW_START}>0)'],
+        formula=[f'AND(ISNUMBER($I{DATA_ROW_START}),$I{DATA_ROW_START}>0)'],
         fill=fill(C_HOAKS_L)
     )
 )
 ws5.conditional_formatting.add(
-    f"A{DATA_ROW_START}:G{last_data_row}",
+    f"A{DATA_ROW_START}:I{last_data_row}",
     FormulaRule(
-        formula=[f'AND(ISNUMBER($G{DATA_ROW_START}),$G{DATA_ROW_START}<0)'],
+        formula=[f'AND(ISNUMBER($I{DATA_ROW_START}),$I{DATA_ROW_START}<0)'],
         fill=fill(C_GREEN_L)
     )
 )
 
 # ── Summary: Σ log-posterior & probabilitas ───────────────────────────────────
-SUM_D = f"D{DATA_ROW_START}:D{last_data_row}"
-SUM_E = f"E{DATA_ROW_START}:E{last_data_row}"
+SUM_F = f"F{DATA_ROW_START}:F{last_data_row}"
+SUM_G = f"G{DATA_ROW_START}:G{last_data_row}"
 
 nr  = last_data_row + 2
 nr2 = nr + 1
@@ -752,71 +877,71 @@ nr3 = nr + 2
 nr4 = nr + 3
 
 # Header summary
-ws5.merge_cells(f"A{nr}:C{nr}")
-ws5.cell(nr,1,"▼  Akumulasi Log-Posterior").fill=fill(C_HEADER)
+ws5.merge_cells(f"A{nr}:E{nr}")
+ws5.cell(nr,1,"▼  Akumulasi Log-Posterior (TF-IDF + MultinomialNB)").fill=fill(C_HEADER)
 ws5.cell(nr,1).font=bfnt("FFFFFF",11); ws5.cell(nr,1).alignment=LA(); ws5.cell(nr,1).border=BD
-hdr(ws5,nr,4,"log P(Fakta|d)",bg=C_FAKTA_M,sz=10)
-hdr(ws5,nr,5,"log P(Hoaks|d)",bg=C_HOAKS_M,sz=10)
-ws5.merge_cells(f"F{nr}:G{nr}")
-ws5.cell(nr,6,"Rumus").fill=fill(C_GRAY_L); ws5.cell(nr,6).font=bfnt(sz=9)
-ws5.cell(nr,6).alignment=CA(); ws5.cell(nr,6).border=BD
+hdr(ws5,nr,6,"log P(Fakta|d)",bg=C_FAKTA_M,sz=10)
+hdr(ws5,nr,7,"log P(Hoaks|d)",bg=C_HOAKS_M,sz=10)
+ws5.merge_cells(f"H{nr}:I{nr}")
+ws5.cell(nr,8,"Rumus").fill=fill(C_GRAY_L); ws5.cell(nr,8).font=bfnt(sz=9)
+ws5.cell(nr,8).alignment=CA(); ws5.cell(nr,8).border=BD
 ws5.row_dimensions[nr].height=24
 
-# Jumlah token aktif = COUNT(D_range) karena hanya token valid berisi angka
-ws5.merge_cells(f"A{nr2}:C{nr2}")
-ws5.cell(nr2,1,"Jumlah token aktif (non-stopword)").fill=fill(C_GRAY_L)
+# Jumlah token aktif = COUNT(F_range)
+ws5.merge_cells(f"A{nr2}:E{nr2}")
+ws5.cell(nr2,1,"Jumlah token aktif (dikenali vocab & non-stopword)").fill=fill(C_GRAY_L)
 ws5.cell(nr2,1).font=rfnt(sz=10); ws5.cell(nr2,1).alignment=LA(); ws5.cell(nr2,1).border=BD
-c=ws5.cell(nr2,4)
-c.value=f'=COUNT({SUM_D})'
+c=ws5.cell(nr2,6)
+c.value=f'=COUNT({SUM_F})'
 c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,11); c.alignment=CA(); c.border=BD
-c=ws5.cell(nr2,5)
-c.value=f'=COUNT({SUM_E})'
+c=ws5.cell(nr2,7)
+c.value=f'=COUNT({SUM_G})'
 c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,11); c.alignment=CA(); c.border=BD
-ws5.merge_cells(f"F{nr2}:G{nr2}")
-ws5.cell(nr2,6,f'COUNT(D{DATA_ROW_START}:D{last_data_row})').fill=fill(C_GRAY_L)
-ws5.cell(nr2,6).font=Font(italic=True,size=9,color="555555"); ws5.cell(nr2,6).alignment=CA()
+ws5.merge_cells(f"H{nr2}:I{nr2}")
+ws5.cell(nr2,8,f'COUNT(F{DATA_ROW_START}:F{last_data_row})').fill=fill(C_GRAY_L)
+ws5.cell(nr2,8).font=Font(italic=True,size=9,color="555555"); ws5.cell(nr2,8).alignment=CA()
 ws5.row_dimensions[nr2].height=24
 
-# Σ log-posterior = SUM kolom D/E (IF kosong → SUM abaikan) + LN(0.5)
-ws5.merge_cells(f"A{nr3}:C{nr3}")
-ws5.cell(nr3,1,"Σ log P(wᵢ|kelas) + LN(Prior=0.5)").fill=fill(C_GRAY_L)
+# Σ log-posterior = SUM kolom F/G + LN(0.5)
+ws5.merge_cells(f"A{nr3}:E{nr3}")
+ws5.cell(nr3,1,"Σ [xᵢ · log P(wᵢ|kelas)] + LN(Prior=0.5)").fill=fill(C_GRAY_L)
 ws5.cell(nr3,1).font=rfnt(sz=10); ws5.cell(nr3,1).alignment=LA(); ws5.cell(nr3,1).border=BD
-c=ws5.cell(nr3,4); c.value=f"=SUM({SUM_D})+LN(0.5)"
+c=ws5.cell(nr3,6); c.value=f"=SUM({SUM_F})+LN(0.5)"
 c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,12); c.alignment=CA(); c.border=BD; c.number_format="0.0000"
-c=ws5.cell(nr3,5); c.value=f"=SUM({SUM_E})+LN(0.5)"
+c=ws5.cell(nr3,7); c.value=f"=SUM({SUM_G})+LN(0.5)"
 c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,12); c.alignment=CA(); c.border=BD; c.number_format="0.0000"
-ws5.merge_cells(f"F{nr3}:G{nr3}")
-ws5.cell(nr3,6,f"SUM(D{DATA_ROW_START}:D{last_data_row}) + LN(0.5)").fill=fill(C_GRAY_L)
-ws5.cell(nr3,6).font=Font(italic=True,size=9,color="555555"); ws5.cell(nr3,6).alignment=CA()
+ws5.merge_cells(f"H{nr3}:I{nr3}")
+ws5.cell(nr3,8,f"SUM(F{DATA_ROW_START}:F{last_data_row}) + LN(0.5)").fill=fill(C_GRAY_L)
+ws5.cell(nr3,8).font=Font(italic=True,size=9,color="555555"); ws5.cell(nr3,8).alignment=CA()
 ws5.row_dimensions[nr3].height=26
 
 # Probabilitas Softmax
-ws5.merge_cells(f"A{nr4}:C{nr4}")
+ws5.merge_cells(f"A{nr4}:E{nr4}")
 ws5.cell(nr4,1,"Probabilitas  (EXP / Softmax)").fill=fill(C_GRAY_L)
 ws5.cell(nr4,1).font=bfnt(sz=10); ws5.cell(nr4,1).alignment=LA(); ws5.cell(nr4,1).border=BD
 
-D_post = f"D{nr3}"; E_post = f"E{nr3}"
-max_ref = f"MAX({D_post},{E_post})"
+F_post = f"F{nr3}"; G_post = f"G{nr3}"
+max_ref = f"MAX({F_post},{G_post})"
 
-c=ws5.cell(nr4,4)
-c.value=(f"=EXP({D_post}-{max_ref})/(EXP({D_post}-{max_ref})+EXP({E_post}-{max_ref}))")
+c=ws5.cell(nr4,6)
+c.value=(f"=EXP({F_post}-{max_ref})/(EXP({F_post}-{max_ref})+EXP({G_post}-{max_ref}))")
 c.fill=fill(C_FAKTA_L); c.font=bfnt(C_FAKTA_D,13); c.alignment=CA(); c.border=BD; c.number_format="0.00%"
 
-c=ws5.cell(nr4,5)
-c.value=(f"=EXP({E_post}-{max_ref})/(EXP({D_post}-{max_ref})+EXP({E_post}-{max_ref}))")
+c=ws5.cell(nr4,7)
+c.value=(f"=EXP({G_post}-{max_ref})/(EXP({F_post}-{max_ref})+EXP({G_post}-{max_ref}))")
 c.fill=fill(C_HOAKS_L); c.font=bfnt(C_HOAKS_D,13); c.alignment=CA(); c.border=BD; c.number_format="0.00%"
 
-ws5.merge_cells(f"F{nr4}:G{nr4}")
-ws5.cell(nr4,6,"EXP(logH-MAX) / (EXP(logF-MAX)+EXP(logH-MAX))").fill=fill(C_GRAY_L)
-ws5.cell(nr4,6).font=Font(italic=True,size=9,color="555555"); ws5.cell(nr4,6).alignment=CA()
+ws5.merge_cells(f"H{nr4}:I{nr4}")
+ws5.cell(nr4,8,"EXP(logH-MAX) / (EXP(logF-MAX)+EXP(logH-MAX))").fill=fill(C_GRAY_L)
+ws5.cell(nr4,8).font=Font(italic=True,size=9,color="555555"); ws5.cell(nr4,8).alignment=CA()
 ws5.row_dimensions[nr4].height=28
 
 # Verdict banner
 nr5 = nr4 + 1
-ws5.merge_cells(f"A{nr5}:G{nr5}")
-verd = (f'=IF(E{nr4}>D{nr4},'
-        f'"⚡ PREDIKSI: HOAKS  ("&TEXT(E{nr4},"0.0%")&" probabilitas hoaks)",'
-        f'"⚡ PREDIKSI: FAKTA  ("&TEXT(D{nr4},"0.0%")&" probabilitas fakta)")')
+ws5.merge_cells(f"A{nr5}:I{nr5}")
+verd = (f'=IF(G{nr4}>F{nr4},'
+        f'"⚡ PREDIKSI: HOAKS  ("&TEXT(G{nr4},"0.0%")&" probabilitas hoaks)",'
+        f'"⚡ PREDIKSI: FAKTA  ("&TEXT(F{nr4},"0.0%")&" probabilitas fakta)")')
 c=ws5.cell(nr5,1); c.value=verd
 c.fill=fill(C_HOAKS_D); c.font=Font(bold=True,size=14,color="FFFFFF")
 c.alignment=CA(); c.border=BDT
@@ -824,10 +949,10 @@ ws5.row_dimensions[nr5].height=36
 
 # Footnote
 nr6 = nr5 + 1
-ws5.merge_cells(f"A{nr6}:G{nr6}")
+ws5.merge_cells(f"A{nr6}:I{nr6}")
 ws5.cell(nr6,1).value = (
     "💡 Cara pakai: ketik kalimat berita apa saja di sel kuning C2 (maks 16 kata) → C3 membersihkan teks otomatis, "
-    "kolom A memecah kata via MID+SUBSTITUTE+REPT, stopword dilewati, dan probabilitas dihitung otomatis!")
+    "kolom B-C menghitung bobot TF-IDF berita uji, dan probabilitas Naive Bayes dihitung otomatis!")
 ws5.cell(nr6,1).fill=fill("FDFEFE")
 ws5.cell(nr6,1).font=Font(italic=True,size=9,color="555555")
 ws5.cell(nr6,1).alignment=LA()
@@ -849,14 +974,14 @@ ws6["A2"].value = ("Kontribusi = log P(w|Hoaks) − log P(w|Fakta) = LN(P_hoaks)
 ws6["A2"].fill=fill(C_GRAY_L); ws6["A2"].font=Font(italic=True,size=10,color="555555")
 ws6["A2"].alignment=CA()
 
-hdrs6 = ["Kata","count(Fakta)","count(Hoaks)",
+hdrs6 = ["Kata","Σ TF-IDF Fakta","Σ TF-IDF Hoaks",
           "log P(w|Fakta)","log P(w|Hoaks)",
           "Kontribusi Hoaks\n=logH−logF","Arah","Warna di App"]
 for c_i, h in enumerate(hdrs6, 1):
     hdr(ws6, 3, c_i, h, sz=9, wrap=True)
 ws6.row_dimensions[3].height=36
 
-col_w(ws6,1,22); col_w(ws6,2,14); col_w(ws6,3,14)
+col_w(ws6,1,22); col_w(ws6,2,16); col_w(ws6,3,16)
 col_w(ws6,4,18); col_w(ws6,5,18)
 col_w(ws6,6,22); col_w(ws6,7,16); col_w(ws6,8,16)
 
@@ -874,15 +999,15 @@ for i, word in enumerate(vocab):
     c=ws6.cell(r,1); c.value=f"={S4}!A{s4r}"
     c.fill=fill(bg); c.font=Font(bold=True,size=10); c.alignment=LA(); c.border=BD
 
-    # count Fakta
+    # Σ TF-IDF Fakta
     c=ws6.cell(r,2); c.value=f"={S4}!B{s4r}"
     c.fill=fill(bg); c.font=Font(size=10,color=C_FAKTA_D)
-    c.alignment=CA(); c.border=BD
+    c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
-    # count Hoaks
+    # Σ TF-IDF Hoaks
     c=ws6.cell(r,3); c.value=f"={S4}!C{s4r}"
     c.fill=fill(bg); c.font=Font(size=10,color=C_HOAKS_D)
-    c.alignment=CA(); c.border=BD
+    c.alignment=CA(); c.border=BD; c.number_format="0.0000"
 
     # log P(w|Fakta) = Sheet4!F{s4r}
     c=ws6.cell(r,4); c.value=f"={S4}!F{s4r}"
@@ -933,12 +1058,24 @@ chart_r = last_r6 + 3
 ws6.cell(chart_r, 1, "Kata").font=bfnt(); ws6.cell(chart_r,1).border=BD
 ws6.cell(chart_r, 2, "Kontribusi").font=bfnt(); ws6.cell(chart_r,2).border=BD
 
-# Sort vocab by kontribusi (pre-computed for chart data only)
+# Sort vocab by TF-IDF kontribusi (pre-computed for chart data only)
 from collections import Counter as _C
-_freq_f = _C(fakta_toks); _freq_h = _C(hoaks_toks)
-_pf = lambda w: (_freq_f[w]+1)/(N_F+V)
-_ph = lambda w: (_freq_h[w]+1)/(N_H+V)
-_contrib = {w: math.log(_ph(w))-math.log(_pf(w)) for w in vocab}
+_df_counts = {w: sum(1 for _, _, _, toks in all_tokens_per_row if w in toks) for w in vocab}
+_idf = {w: math.log((1 + len(all_tokens_per_row)) / (1 + _df_counts[w])) + 1.0 for w in vocab}
+_tfidf_f = {w: 0.0 for w in vocab}
+_tfidf_h = {w: 0.0 for w in vocab}
+for _, _, lbl, toks in all_tokens_per_row:
+    cnt = _C(toks)
+    raw = {w: (1.0 + math.log(c)) * _idf[w] for w, c in cnt.items() if w in _idf}
+    norm = math.sqrt(sum(v * v for v in raw.values())) or 1.0
+    target = _tfidf_h if lbl == 1 else _tfidf_f
+    for w, v in raw.items():
+        target[w] += v / norm
+_sum_tf_f = sum(_tfidf_f.values())
+_sum_tf_h = sum(_tfidf_h.values())
+_pf = lambda w: (_tfidf_f[w] + 1.0) / (_sum_tf_f + V)
+_ph = lambda w: (_tfidf_h[w] + 1.0) / (_sum_tf_h + V)
+_contrib = {w: math.log(_ph(w)) - math.log(_pf(w)) for w in vocab}
 top5h = sorted(vocab, key=lambda w: _contrib[w], reverse=True)[:5]
 top5f = sorted(vocab, key=lambda w: _contrib[w])[:5]
 chart_words = top5h + top5f

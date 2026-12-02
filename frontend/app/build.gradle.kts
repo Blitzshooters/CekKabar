@@ -22,7 +22,7 @@ android {
     buildTypes {
         debug {
             // HP fisik via WiFi — IP komputer di jaringan lokal
-            buildConfigField("String", "BASE_URL", "\"http://192.168.1.7:8000/api/v1/\"")
+            buildConfigField("String", "BASE_URL", "\"http://192.168.223.105:8000/api/v1/\"")
             // Jika pakai Emulator Android Studio, ganti ke:
             // buildConfigField("String", "BASE_URL", "\"http://10.0.2.2:8000/api/v1/\"")
         }
